@@ -75,14 +75,6 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=deps /app/packages ./packages
 COPY . .
 
-# Build the workspace packages (rollup + tsc) here, not inside `pnpm install`,
-# so the deps stage only resolves and links dependencies. The importer's
-# rollup + terser pass is the heaviest step (see #1526). This is the same chain
-# the root `postinstall` runs locally, so local dev is unchanged.
-# The explicit V8 old-space size makes the heap limit predictable instead of
-# derived from the container's memory limit; with it, this step completes under
-# a 1 GiB container limit. It bounds the JS heap only, not the step's total
-# memory, so it does not by itself prevent a host- or VM-level OOM.
 RUN NODE_OPTIONS=--max-old-space-size=1024 pnpm run build:packages
 
 RUN pnpm build
@@ -113,25 +105,17 @@ RUN addgroup --system --gid 1001 nodejs && \
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=builder /app/scripts/hf-entrypoint.mjs ./scripts/hf-entrypoint.mjs
 
 # The app persists classrooms, classroom media, and usage records under
 # ./data, which docker-compose.yml mounts as the openmaic-data named volume.
-# Nothing above creates the directory, so on first run Docker materializes
-# the mountpoint as root:root and every write from the unprivileged runtime
-# user fails with EACCES — classroom persistence silently stores nothing
-# (THU-MAIC/OpenMAIC#1438). Creating it here makes the empty-volume copy-up
-# inherit the runtime user's ownership.
-RUN mkdir -p /app/data && chown -R nextjs:nodejs /app/data
+# Also allow UID 1000 (Hugging Face Spaces runtime user) to write /app/data
+# and auto-generate /app/openmaic.yml from environment secrets.
+RUN mkdir -p /app/data && chown -R nextjs:nodejs /app/data && chmod -R 777 /app/data && \
+    touch /app/openmaic.yml && chmod 666 /app/openmaic.yml
 
 USER nextjs
 
 EXPOSE 3000
 
-# On Node 22, AsyncLocalStorage is built on async hooks by default: every new
-# promise copies every active store, so a server with many stores (Next.js
-# keeps about ten, the app adds its own) spends a large share of CPU on
-# context propagation under load. The async context frame implementation,
-# the default from Node 24, removes that per-promise work. It is set on the
-# command line rather than in NODE_OPTIONS so a deployment's NODE_OPTIONS
-# cannot drop it.
-CMD ["node", "--experimental-async-context-frame", "server.js"]
+CMD ["node", "scripts/hf-entrypoint.mjs"]
