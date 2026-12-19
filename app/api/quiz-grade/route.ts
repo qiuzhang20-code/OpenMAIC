@@ -39,12 +39,10 @@ export async function POST(req: NextRequest) {
       return apiError('MISSING_REQUIRED_FIELD', 400, 'question and userAnswer are required');
     }
 
-    // Validate points is a positive finite number
     if (!points || !Number.isFinite(points) || points <= 0) {
       return apiError('INVALID_REQUEST', 400, 'points must be a positive number');
     }
 
-    // Resolve model from request headers/body
     const {
       model: languageModel,
       thinkingConfig,
@@ -52,12 +50,21 @@ export async function POST(req: NextRequest) {
     } = await resolveModelFromRequest(req, 'quiz-grade');
 
     const isZh = language === 'zh-CN';
+    const isEngineeringExam =
+      isZh &&
+      /造价|监理|建造师|踩分点|索赔|网络图|清单计价|危大工程|总监/.test(
+        `${question} ${commentPrompt ?? ''}`,
+      );
 
-    const systemPrompt = isZh
-      ? `你是一位专业的教育评估专家。请根据题目和学生答案进行评分并给出简短评语。
+    const systemPrompt = isEngineeringExam
+      ? `你是国家建设工程执业资格考试（一级造价、监理、一建）阅卷专家。请严格按“踩分点、规范关键词、计算步骤”评分并指出漏答点。
+必须以如下 JSON 格式回复（不要包含其他内容）：
+{"score": <0到${points}的整数>, "comment": "<简明指出得分依据、漏答关键词及正确规范做法>"}`
+      : isZh
+        ? `你是一位专业的教育评估专家。请根据题目和学生答案进行评分并给出简短评语。
 必须以如下 JSON 格式回复（不要包含其他内容）：
 {"score": <0到${points}的整数>, "comment": "<一两句评语>"}`
-      : `You are a professional educational assessor. Grade the student's answer and provide brief feedback.
+        : `You are a professional educational assessor. Grade the student's answer and provide brief feedback.
 You must reply in the following JSON format only (no other content):
 {"score": <integer from 0 to ${points}>, "comment": "<one or two sentences of feedback>"}`;
 
@@ -81,12 +88,10 @@ ${commentPrompt ? `Grading guidance: ${commentPrompt}\n` : ''}Student answer: ${
       { serverManaged },
     );
 
-    // Parse the LLM response as JSON
     const text = result.text.trim();
     let gradeResult: GradeResponse;
 
     try {
-      // Try to extract JSON from the response
       const jsonMatch = text.match(/\{[\s\S]*\}/);
       if (!jsonMatch) throw new Error('No JSON found');
       const parsed = JSON.parse(jsonMatch[0]);
@@ -95,7 +100,6 @@ ${commentPrompt ? `Grading guidance: ${commentPrompt}\n` : ''}Student answer: ${
         comment: String(parsed.comment || ''),
       };
     } catch {
-      // Fallback: give partial credit with a generic comment
       gradeResult = {
         score: Math.round(points * 0.5),
         comment: isZh
